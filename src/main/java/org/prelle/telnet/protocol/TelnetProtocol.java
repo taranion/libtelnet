@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.function.Consumer;
 
 import org.prelle.telnet.WellKnownTelnetOptions;
@@ -379,6 +381,14 @@ public class TelnetProtocol implements TelnetParserListener, TelnetConstants {
 					logger.log(Level.ERROR, "Error initializing extension "+ext.getName(), e);
 				}
 			}
+			Timer timer = new Timer("TelnetProtocol-ExtensionTimeout");
+			// Wait 1 second for all extensions to finish negotiation. All extensions that did not finish will be marked as inactive
+			timer.schedule(new TimerTask() {
+				@Override
+				public void run() {
+					forceFinishAllOptions();
+				}
+			}, 1000);
 		} finally {
 			logger.log(Level.INFO, "LEAVE: initializeExtensions");
 		}
@@ -411,6 +421,32 @@ public class TelnetProtocol implements TelnetParserListener, TelnetConstants {
 			initialHandshakeDone = true;
 			listener.telnetReady();
 		}
+	}
+	
+	//-------------------------------------------------------------------
+	/**
+	 * Mark negotiation state of all options as finished, even if they are not. 
+	 * This is used to prevent the protocol from waiting forever for options that never finish negotiation.
+	 */
+	private void forceFinishAllOptions() {
+		if (initialHandshakeDone) return;
+		logger.log(Level.DEBUG, "forceFinishAllOptions");
+		boolean allReady = negotiationState.values().stream()
+				.allMatch( state -> !state.state.isWaitState());
+		if (!allReady) {
+			logger.log(Level.WARNING, "Some options did not finish negotiation - forcing them to finished state");
+			listener.telnetReady();
+			negotiationState.values().stream()
+				.filter( state -> state.state.isWaitState())
+				.forEach( state -> {
+					logger.log(Level.WARNING, "Forcing option {0} ({1}) to finished state", (state.extension!=null)?state.extension.getName():"UNKNOWN", state.extension.getOptionCode());
+					state.setState(OptionState.INACTIVE_NOT_SUPPORTED);
+					listener.optionStateChanged(state.extension, false);
+				});
+			initialHandshakeDone = true;
+			listener.telnetReady();
+		};
+		
 	}
 	
 //	//-----------------------------------------------------------------

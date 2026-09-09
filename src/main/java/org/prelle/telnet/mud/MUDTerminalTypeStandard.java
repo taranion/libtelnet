@@ -95,4 +95,47 @@ public class MUDTerminalTypeStandard extends TerminalType {
 			return result;
 		}
 	}
+
+	//-------------------------------------------------------------------
+	public static List<MUDTerminalTypeData.Capability> parseTerminalType(String terminalType) {
+		ArrayList<MUDTerminalTypeData.Capability> result = new ArrayList<>();
+		// Parse terminal type
+		if (terminalType.toUpperCase().endsWith("256COLOR")) {
+			result.add(MUDTerminalTypeData.Capability.COLOR256);
+		} else if (terminalType.toUpperCase().endsWith("TRUECOLOR")) {
+			result.add(MUDTerminalTypeData.Capability.COLOR256);
+			result.add(MUDTerminalTypeData.Capability.TRUECOLOR);
+		}
+		
+		String prefix = terminalType.toUpperCase();
+		if (prefix.indexOf("-")!=-1) {
+			prefix = prefix.substring(0,prefix.indexOf("-"));
+		}
+		
+		switch (prefix) {
+		case "XTERM":
+		case "VT100":
+			result.add(MUDTerminalTypeData.Capability.VT100);
+		case "ANSI":
+			result.add(MUDTerminalTypeData.Capability.ANSI);
+			break;
+		default:
+			logger.log(Level.WARNING, "Unknown terminal type: "+terminalType);
+		}
+		return result;
+	}
+
+	//-------------------------------------------------------------------
+	public static List<MUDTerminalTypeData.Capability> parseMTTS(String mtts) {
+		if (mtts==null) return List.of();
+		
+		ArrayList<MUDTerminalTypeData.Capability> result = new ArrayList<>();
+		try {
+			if (mtts.indexOf(' ')==-1) return MUDTerminalTypeData.convertToList(Integer.parseInt(mtts));
+			return MUDTerminalTypeData.convertToList(Integer.parseInt(mtts.split(" ")[1]));
+		} catch (NumberFormatException e) {
+			logger.log(Level.ERROR, "Failed to parse MTTS capabilities ("+mtts+") ");
+			return result;
+		}
+	}
 }
