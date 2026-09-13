@@ -6,6 +6,7 @@ package org.prelle.telnet.option;
 import java.io.IOException;
 import java.util.List;
 
+import org.prelle.telnet.event.TelnetEvent;
 import org.prelle.telnet.event.TelnetSubnegotiationEvent;
 import org.prelle.telnet.parser.TelnetConstants;
 import org.prelle.telnet.protocol.TelnetOptionEvent;
@@ -75,6 +76,15 @@ public interface TelnetOption extends TelnetConstants {
 	 * Called when a subnegotiation for this option is received
 	 */
 	public default List<TelnetOptionEvent> handleSubnegotiation(TelnetSubnegotiationEvent event, TelnetProtocol stack) {
+		return List.of();
+	}
+
+	//-----------------------------------------------------------------
+	/**
+	 * Called when a high-level outbound event is sent for this option.
+	 * Converts the option event into primitive Telnet events (e.g. TelnetSubnegotiationEvent).
+	 */
+	default List<TelnetEvent> handleOutbound(TelnetOptionEvent event, TelnetProtocol stack) {
 		return List.of();
 	}
 

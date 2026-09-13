@@ -1,6 +1,8 @@
 package org.prelle.telnet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -181,6 +183,41 @@ class ParserTest {
 		DataEvent dataEvent = (DataEvent) commandsReceived.get(1);
 		int expected = part1.getBytes(StandardCharsets.UTF_8).length + 1 + part2.getBytes(StandardCharsets.UTF_8).length;
 		assertEquals(expected, dataEvent.getData().length);
+	}
+
+	@Test
+	void testEncodeMSDPSubscribeVariable() {
+		org.prelle.telnet.mud.MUDServerDataProtocol msdp = new org.prelle.telnet.mud.MUDServerDataProtocol();
+		org.prelle.telnet.protocol.TelnetProtocol protocol = org.prelle.telnet.protocol.TelnetProtocol.builder(org.prelle.telnet.option.CommunicationRole.CLIENT)
+				.withListener(new org.prelle.telnet.protocol.TelnetProtocolListener() {
+					@Override
+					public void onTelnetEvent(TelnetEvent event) {}
+					@Override
+					public void telnetReady() {}
+					@Override
+					public void optionStateChanged(org.prelle.telnet.option.TelnetOption extension, boolean active) {}
+				})
+				.withOptions(msdp)
+				.build();
+
+		org.prelle.telnet.mud.MUDServerDataProtocol.MSDPSubscribeVariable sub = 
+				new org.prelle.telnet.mud.MUDServerDataProtocol.MSDPSubscribeVariable(List.of("ROOM", "ROOM_NAME", "ROOM_VNUM"));
+		List<byte[]> encoded = protocol.encode(sub);
+
+		assertNotNull(encoded);
+		assertEquals(1, encoded.size());
+		byte[] bytes = encoded.get(0);
+
+		// IAC (255) SB (250) 69 MSDP_VAR (1) "REPORT" MSDP_VAL (2) "ROOM" ... IAC (255) SE (240)
+		assertEquals((byte) 255, bytes[0]);
+		assertEquals((byte) 250, bytes[1]);
+		assertEquals((byte) 69, bytes[2]);
+
+		String payload = new String(bytes, 3, bytes.length - 5, StandardCharsets.UTF_8);
+		assertEquals("\u0001REPORT\u0002ROOM\u0002ROOM_NAME\u0002ROOM_VNUM", payload);
+
+		assertEquals((byte) 255, bytes[bytes.length - 2]);
+		assertEquals((byte) 240, bytes[bytes.length - 1]);
 	}
 
 }

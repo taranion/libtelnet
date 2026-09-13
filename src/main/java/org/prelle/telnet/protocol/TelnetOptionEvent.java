@@ -13,4 +13,9 @@ public interface TelnetOptionEvent extends TelnetEvent {
 	public TelnetOption getOption();
 	public void setOption(TelnetOption option);
 
+	//-------------------------------------------------------------------
+	default int getOptionCode() {
+		return (getOption() != null) ? getOption().getOptionCode() : -1;
+	}
+
 }

@@ -23,8 +23,8 @@ public class MUDTerminalTypeStandard extends TerminalType {
 	public String getName() { return "MTTS"; }
 
 	//-------------------------------------------------------------------
-	public MUDTerminalTypeStandard() {
-		super();
+	public MUDTerminalTypeStandard(String ... options) {
+		super(options);
 	}
 	
 	//-------------------------------------------------------------------

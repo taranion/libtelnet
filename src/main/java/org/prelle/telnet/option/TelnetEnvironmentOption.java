@@ -325,7 +325,7 @@ public class TelnetEnvironmentOption implements TelnetOption {
 					buf = new StringBuilder();
 					break;
 				default:
-					logger.log(Level.WARNING, "Unexpected {0} in ESC mode", dat);
+					logger.log(Level.WARNING, "Unexpected {0}:{1} in ESC mode", dat, (char)dat);
 				}
 				break;
 			case VAR:

@@ -29,6 +29,7 @@ import org.prelle.telnet.option.CommunicationRole;
 import org.prelle.telnet.option.TelnetOption;
 import org.prelle.telnet.parser.TelnetConstants;
 import org.prelle.telnet.parser.TelnetDecoder;
+import org.prelle.telnet.parser.TelnetEncoder;
 
 /**
  * 
@@ -352,6 +353,37 @@ public class TelnetProtocol implements TelnetParserListener, TelnetConstants {
 		} else {
 			logger.log(Level.WARNING, "No output stream set - cannot send response {0}", response);
 		}
+	}
+
+	//-------------------------------------------------------------------
+	/**
+	 * Encodes an outbound TelnetEvent into wire byte buffers.
+	 * If the event is a high-level TelnetOptionEvent, delegates to the corresponding
+	 * TelnetOption's handleOutbound method before encoding through TelnetEncoder.
+	 */
+	public List<byte[]> encode(TelnetEvent event) {
+		if (event == null) {
+			return List.of();
+		}
+		if (event instanceof TelnetOptionEvent optEvent) {
+			TelnetOption opt = optEvent.getOption();
+			if (opt == null) {
+				opt = getExtensionForOption(optEvent.getOptionCode());
+			}
+			if (opt != null) {
+				List<TelnetEvent> primitives = opt.handleOutbound(optEvent, this);
+				List<byte[]> result = new ArrayList<>();
+				for (TelnetEvent lle : primitives) {
+					result.add(TelnetEncoder.encodeEvent(lle));
+				}
+				return result;
+			} else {
+				logger.log(Level.WARNING, "No TelnetOption found to encode {0} (optionCode={1})",
+						event.getClass().getSimpleName(), optEvent.getOptionCode());
+				return List.of();
+			}
+		}
+		return List.of(TelnetEncoder.encodeEvent(event));
 	}
 	
 	//-------------------------------------------------------------------
