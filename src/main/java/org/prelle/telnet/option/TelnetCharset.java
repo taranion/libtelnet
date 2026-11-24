@@ -47,15 +47,34 @@ public class TelnetCharset implements TelnetOption {
 	private final static int TTABLE_NAK = 8;
 	
 	
-	private List<String> supportedCharsets = new ArrayList<>();
+	private List<Charset> supportedCharsets = new ArrayList<>();
 	private Charset consoleCharset;
 	
 	private boolean isNegotiationFinished = false;
 
 	//-------------------------------------------------------------------
 	public TelnetCharset(String ... charsets) {
-		if (charsets!=null)
-			supportedCharsets = Arrays.asList(charsets);
+		if (charsets!=null) {
+			for (String csName : charsets) {
+				try {
+					Charset charset = null;
+					if ("ISO 8859-15".equals(csName))
+						charset = StandardCharsets.ISO_8859_1;
+					else if ("ISO 8859-1".equals(csName))
+						charset = StandardCharsets.ISO_8859_1;
+					else if ("UTF-8".equals(csName) || "UTF8".equals(csName))
+						charset = StandardCharsets.UTF_8;
+					else
+						charset = Charset.forName(csName);
+					supportedCharsets.add(charset);
+				} catch (Exception e) {
+					logger.log(Level.WARNING, "Unknown charset "+csName);
+				}
+			}
+			if (!supportedCharsets.isEmpty())
+				consoleCharset = supportedCharsets.get(0);
+		}
+			
 	}
 
 	//-------------------------------------------------------------------
@@ -75,7 +94,17 @@ public class TelnetCharset implements TelnetOption {
 	/**
 	 * Called from TelnetProtocol to learn if this handler will initiate communication or wait for the other side to do so.
 	 */
+	@Override
 	public boolean startNegotiationAs(CommunicationRole role) {
+		return role==CommunicationRole.SERVER;
+	}
+	
+	//-------------------------------------------------------------------
+	/**
+	 * @see org.prelle.telnet.option.TelnetOption#startSubNegotiationAs(org.prelle.telnet.option.CommunicationRole)
+	 */
+	@Override
+	public boolean startSubNegotiationAs(CommunicationRole role) {
 		return role==CommunicationRole.SERVER;
 	}
 	
@@ -148,24 +177,33 @@ public class TelnetCharset implements TelnetOption {
 					logger.log(Level.WARNING, "Unknown charset "+csName);
 				}
 			});
+			// Sort list according to our order in supportedCharsets
+			for (Charset cs : supportedCharsets) {
+				if (requested.contains(cs)) {
+					// This priority of us is supported
+					this.consoleCharset = cs;
+					break;
+				}
+			}
+			
 			if (requested.contains(consoleCharset)) {
 				byte[] append = consoleCharset.toString().getBytes(StandardCharsets.US_ASCII);
-//				byte[] toSend = new byte[1+append.length];
-//				toSend[0] = ACCEPTED;
-//				System.arraycopy(append, 0, toSend, 0, append.length);
-				logger.log(Level.WARNING, "Accept "+consoleCharset);
+				logger.log(Level.INFO, "Accept "+consoleCharset);
 				
 				byte[] payload = new byte[1+append.length];
 				payload[0] = (byte)ACCEPTED;
 				System.arraycopy(append, 0, payload, 1, append.length);
 				stack.sendResponse(stack.factory().createTelnetSubnegotiationEvent(CODE, payload));
 			}
+			return List.of( 
+					new CharsetNegotiatedEvent(this,consoleCharset),
+					new SubnegotiationFinishedEvent(this));
 			
 		} else if (operation==REJECTED) {
 			logger.log(Level.WARNING, "The remote party rejected our charset suggestions");
 			isNegotiationFinished = true;
 		}
-		return List.of();
+		return List.of(new SubnegotiationFinishedEvent(this));
 	}
 
 	//-----------------------------------------------------------------
@@ -177,7 +215,7 @@ public class TelnetCharset implements TelnetOption {
 	public boolean negotiateDetails(TelnetProtocol stack, CommunicationRole role) {
 		logger.log(Level.INFO, "ENTER: negotiateDetails()------------------------------------");
 		try {
-			var line = (" "+String.join(" ", supportedCharsets));
+			var line = (" "+String.join(" ", supportedCharsets.stream().map(cs -> cs.name()).toList()));
 			logger.log(Level.INFO, "Inform client that we support \"{0}\"", line);
 			byte[] charsetData = line.getBytes(StandardCharsets.US_ASCII);
 			byte[] send = new byte[charsetData.length+2];

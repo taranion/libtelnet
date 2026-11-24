@@ -296,7 +296,7 @@ public class TelnetProtocol implements TelnetParserListener, TelnetConstants {
 	 */
 	@Override
 	public void onTelnetEvent(TelnetEvent event) {
-		logger.log(Level.INFO, "onTelnetEvent({0})", event);
+//		logger.log(Level.INFO, "onTelnetEvent({0})", event);
 		switch (event) {
 		case DataEventImpl data -> {
 			if (dataConsumer!=null)
@@ -448,6 +448,11 @@ public class TelnetProtocol implements TelnetParserListener, TelnetConstants {
 		boolean allSubReady = negotiationState.values().stream()
 				.allMatch( state -> !state.subnegState.isWaitState());
 		logger.log(Level.DEBUG, "All subnegotiations finished? {0} + {1}", allReady, allSubReady);
+		if (allReady && !allSubReady && !initialHandshakeDone) {
+			logger.log(Level.WARNING, "All options finished negotiation, but some subnegotiations are still pending - still consider it done");
+			initialHandshakeDone = true;
+			listener.telnetReady();
+		}
 		if (allReady & allSubReady && !initialHandshakeDone) {
 			logger.log(Level.INFO, "All subnegotiations finished");
 			initialHandshakeDone = true;

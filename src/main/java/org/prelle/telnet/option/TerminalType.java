@@ -117,7 +117,7 @@ public class TerminalType implements TelnetOption {
 	@Override
 	public boolean negotiateDetails(TelnetProtocol stack, CommunicationRole role) {
 		try {
-			logger.log(Level.DEBUG, "Ask remote party to send terminal types");
+			logger.log(Level.WARNING, "Ask remote party to send terminal types");
 			requestNext(stack);
 			return true;
 		} catch (IOException e) {
@@ -144,7 +144,7 @@ public class TerminalType implements TelnetOption {
 				e.printStackTrace();
 			}
 		} else {
-//			logger.log(Level.DEBUG, "Remote party provides terminal type information");
+			logger.log(Level.WARNING, "Remote party provides terminal type information");
 			byte[] data = new byte[values.length-1];
 			for (int i=1; i<values.length; i++) data[i-1]=(byte) values[i];
 			String value = new String(data, StandardCharsets.US_ASCII);
