@@ -51,6 +51,7 @@ public class TerminalType implements TelnetOption {
 		public List<String> getAll() {
 			return options;
 		}
+		public String toString() { return options.toString(); }
 	}
 
 	public static class TerminalTypesEvent extends TelnetOptionEventImpl {
@@ -124,6 +125,15 @@ public class TerminalType implements TelnetOption {
 			logger.log(Level.ERROR, "Failed requesting terminal type",e);
 		}
 		return false;
+	}
+	
+	//-------------------------------------------------------------------
+	/**
+	 * @see org.prelle.telnet.option.TelnetOption#startSubNegotiationAs(org.prelle.telnet.option.CommunicationRole)
+	 */
+	@Override
+	public boolean startSubNegotiationAs(CommunicationRole role) {
+		return role==CommunicationRole.SERVER;
 	}
 
 	//-------------------------------------------------------------------

@@ -166,7 +166,7 @@ public class TelnetCharset implements TelnetOption {
 					Charset charset = null;
 					if ("ISO 8859-15".equals(csName))
 						charset = StandardCharsets.ISO_8859_1;
-					else if ("ISO 8859-1".equals(csName))
+					else if ("ISO 8859-1".equals(csName) || "LATIN-1".equals(csName))
 						charset = StandardCharsets.ISO_8859_1;
 					else if ("UTF-8".equals(csName) || "UTF8".equals(csName))
 						charset = StandardCharsets.UTF_8;

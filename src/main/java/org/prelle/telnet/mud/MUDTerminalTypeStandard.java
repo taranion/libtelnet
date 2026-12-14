@@ -61,6 +61,7 @@ public class MUDTerminalTypeStandard extends TerminalType {
 		// Parse terminal type
 		switch (getTerminalType().toUpperCase()) {
 		case "ANSI":
+		case "PUEBLO":
 			result.add(MUDTerminalTypeData.Capability.ANSI);
 			break;
 		case "ANSI-256COLOR":

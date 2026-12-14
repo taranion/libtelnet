@@ -8,7 +8,7 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -80,15 +80,6 @@ public class MUDServerDataProtocol implements TelnetOption {
 	private final static int MSDP_ARRAY_OPEN  = 5;
 	private final static int MSDP_ARRAY_CLOSE = 6;
 	
-	private static enum ParseState {
-		IDLE,
-		VAR_NAME,
-		VAR_VALUE,
-		ARRAY_OPEN,
-		ARRAY_VALUE
-
-	}
-
 	private Supplier<Map<String,String>> dataSupplier;
 	private List<Command> supportedCommands = new ArrayList<>();
 	
@@ -145,110 +136,9 @@ public class MUDServerDataProtocol implements TelnetOption {
 	 */
 	@Override
 	public List<TelnetOptionEvent> handleSubnegotiation(TelnetSubnegotiationEvent event, TelnetProtocol stack) {
-		String data = new String(event.getData(), StandardCharsets.UTF_8);
-		logger.log(Level.ERROR, "Subnegotiate for MSDP: "+ data);
-		
-		int[] values = event.getAsIntArray();
-		StringBuffer keyBuf = new StringBuffer();
-		StringBuffer valBuf = new StringBuffer();
-		Map<String,Object> variables = new HashMap<>();
-		List<String> arrayValues = null;
-		ParseState state = ParseState.IDLE;
-		int i=0;
-		while (i<values.length) {
-			int dat = values[i++];
-			logger.log(Level.DEBUG, "MSDP: {0} = {1}", dat, (char)dat);
-			switch (state) {
-			case IDLE:
-				if (dat==MSDP_VAR) {
-					state = ParseState.VAR_NAME;
-					keyBuf = new StringBuffer();
-					valBuf = new StringBuffer();
-				} else {
-					logger.log(Level.WARNING, "Unexpected data in MSDP subnegotiation: {0}", dat);
-				}
-				
-				break;
-			case VAR_NAME:
-				if (dat==MSDP_ARRAY_OPEN) {
-					state = ParseState.ARRAY_OPEN;
-					arrayValues = new ArrayList<>();
-					valBuf = new StringBuffer();
-				} else if (dat==MSDP_VAL) {
-					state = ParseState.VAR_VALUE;
-				} else {
-					keyBuf.append((char)dat);
-				}
-				break;
-			case VAR_VALUE:
-				if (dat==MSDP_VAR) {
-					// We have a new variable, store the previous one
-					variables.put(keyBuf.toString(), valBuf.toString());
-					keyBuf = new StringBuffer();
-					valBuf = new StringBuffer();
-					state = ParseState.VAR_NAME;
-				} else if (dat==MSDP_ARRAY_OPEN) {
-					state = ParseState.ARRAY_OPEN;
-					arrayValues = new ArrayList<>();
-					valBuf = new StringBuffer();
-				} else {
-					valBuf.append((char)dat);
-				}
-				break;
-			case ARRAY_OPEN:
-				// We start an array of MSDP_VAL <value> MSDP_VAL <value> ... MSDP_ARRAY_CLOSE
-				if (dat==MSDP_VAL) {
-					if (valBuf.length()>0) {
-						arrayValues.add(valBuf.toString());
-						valBuf = new StringBuffer();
-					}
-					state = ParseState.ARRAY_VALUE;
-					valBuf = new StringBuffer();
-				} else if (dat==MSDP_ARRAY_CLOSE) {
-					// All arra< varibles read
-					if (valBuf.length()>0) {
-						arrayValues.add(valBuf.toString());
-						valBuf.setLength(0);
-					}
-					variables.put(keyBuf.toString(), arrayValues);
-					arrayValues = null;
-					keyBuf = new StringBuffer();
-					valBuf = new StringBuffer();
-					state = ParseState.VAR_NAME;
-				} else {
-					valBuf.append((char)dat);
-				}
-				break;
-			case ARRAY_VALUE:
-				// We are reading values of an array, until we hit MSDP_ARRAY_CLOSE or MSDP_VAL (next value)
-				if (dat==MSDP_VAL) {
-					if (valBuf.length()>0) {
-						arrayValues.add(valBuf.toString());
-						valBuf = new StringBuffer();
-					}
-				} else if (dat==MSDP_ARRAY_CLOSE) {
-					// All arra< varibles read
-					if (valBuf.length()>0) {
-						arrayValues.add(valBuf.toString());
-						valBuf.setLength(0);
-					}
-					variables.put(keyBuf.toString(), arrayValues);
-					arrayValues = null;
-					keyBuf = new StringBuffer();
-					valBuf = new StringBuffer();
-					state = ParseState.VAR_NAME;
-				} else {
-					valBuf.append((char)dat);
-				}
-				break;
-			default:
-				logger.log(Level.WARNING, "Unexpected data in MSDP subnegotiation: {0} in state {1}", dat, state);
-			}
-		}
-		if (keyBuf.length()>0) {
-			variables.put(keyBuf.toString(), valBuf.toString());
-		}
-		logger.log(Level.INFO,"Received variables: {0}", variables);
+		logger.log(Level.DEBUG, "Subnegotiate for MSDP: {0}", new String(event.getData(), StandardCharsets.UTF_8));
+		Map<String,Object> variables = parseVariables(event.getData());
+		logger.log(Level.DEBUG,"Received variables: {0}", variables);
 		
 		if (variables.containsKey("COMMANDS")) {
 			Object cmds = variables.get("COMMANDS");
@@ -266,6 +156,119 @@ public class MUDServerDataProtocol implements TelnetOption {
 		}
 		
 		return List.of(new MSDPVariablesEvent(this, variables));
+	}
+
+	//-------------------------------------------------------------------
+	/**
+	 * Parse the payload of an MSDP subnegotiation.
+	 * <ul>
+	 *   <li>Plain values become {@link String}s (decoded as UTF-8)</li>
+	 *   <li><code>MSDP_TABLE_OPEN ... MSDP_TABLE_CLOSE</code> becomes a nested {@link Map}</li>
+	 *   <li><code>MSDP_ARRAY_OPEN ... MSDP_ARRAY_CLOSE</code> becomes a {@link List}</li>
+	 *   <li>A variable followed by several <code>MSDP_VAL</code> (shorthand array) becomes a {@link List}</li>
+	 * </ul>
+	 * Malformed input is skipped as far as possible instead of aborting.
+	 * @param data Raw subnegotiation payload (without IAC SB MSDP / IAC SE)
+	 * @return Variables in order of appearance
+	 */
+	public static Map<String,Object> parseVariables(byte[] data) {
+		if (data == null) {
+			return new LinkedHashMap<>();
+		}
+		MSDPParser parser = new MSDPParser(data);
+		return parser.parseTable(-1);
+	}
+
+	//-------------------------------------------------------------------
+	private static class MSDPParser {
+		private final byte[] data;
+		private int pos;
+
+		MSDPParser(byte[] data) {
+			this.data = data;
+		}
+
+		private int peek() {
+			return (pos < data.length) ? (data[pos] & 0xFF) : -1;
+		}
+
+		private static boolean isControl(int b) {
+			return b >= MSDP_VAR && b <= MSDP_ARRAY_CLOSE;
+		}
+
+		/** Read text until the next control byte */
+		private String readString() {
+			int start = pos;
+			while (pos < data.length && !isControl(data[pos] & 0xFF)) {
+				pos++;
+			}
+			return new String(data, start, pos - start, StandardCharsets.UTF_8);
+		}
+
+		/**
+		 * Parse VAR/VAL pairs until the given end marker (or end of data for -1)
+		 */
+		Map<String,Object> parseTable(int endMarker) {
+			Map<String,Object> table = new LinkedHashMap<>();
+			while (pos < data.length) {
+				int b = peek();
+				if (b == endMarker) {
+					pos++;
+					return table;
+				}
+				if (b != MSDP_VAR) {
+					logger.log(Level.WARNING, "Unexpected byte {0} in MSDP data at position {1} - skipped", b, pos);
+					pos++;
+					continue;
+				}
+				pos++;
+				String name = readString();
+				List<Object> values = new ArrayList<>();
+				while (peek() == MSDP_VAL) {
+					pos++;
+					values.add(parseValue());
+				}
+				Object value = switch (values.size()) {
+					case 0 -> "";
+					case 1 -> values.get(0);
+					default -> values;
+				};
+				table.put(name, value);
+			}
+			if (endMarker != -1) {
+				logger.log(Level.WARNING, "MSDP table not closed");
+			}
+			return table;
+		}
+
+		Object parseValue() {
+			int b = peek();
+			if (b == MSDP_TABLE_OPEN) {
+				pos++;
+				return parseTable(MSDP_TABLE_CLOSE);
+			}
+			if (b == MSDP_ARRAY_OPEN) {
+				pos++;
+				List<Object> list = new ArrayList<>();
+				while (pos < data.length) {
+					int c = peek();
+					if (c == MSDP_ARRAY_CLOSE) {
+						pos++;
+						return list;
+					}
+					if (c == MSDP_VAL) {
+						pos++;
+						list.add(parseValue());
+					} else {
+						logger.log(Level.WARNING, "Unexpected byte {0} in MSDP array at position {1} - skipped", c, pos);
+						pos++;
+					}
+				}
+				logger.log(Level.WARNING, "MSDP array not closed");
+				return list;
+			}
+			return readString();
+		}
 	}
 
 	//-----------------------------------------------------------------
