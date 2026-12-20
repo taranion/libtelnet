@@ -3,11 +3,15 @@
  */
 package org.prelle.telnet.mud;
 
+import java.io.ByteArrayOutputStream;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.function.Supplier;
@@ -20,7 +24,8 @@ import org.prelle.telnet.protocol.TelnetOptionEventImpl;
 import org.prelle.telnet.protocol.TelnetProtocol;
 
 /**
- * https://tintin.mudhalla.net/protocols/mssp/
+ * MUD Server Status Protocol (MSSP, Telnet Option 70).
+ * https://mudstandards.org/mud/mssp
  * @author prelle
  *
  */
@@ -29,25 +34,47 @@ public class MUDServerStatusProtocol implements TelnetOption {
 	protected final static Logger logger = System.getLogger("telnet.option.mssp");
 
 	public static class MSSPDataEvent extends TelnetOptionEventImpl {
-		private Map<String,String> data;
-		protected MSSPDataEvent(TelnetOption option, Map<String,String> data) {
+		private final Map<String,String> data;
+		private final Map<String,List<String>> multiData;
+
+		public MSSPDataEvent(TelnetOption option, Map<String,String> data) {
 			super(option);
-			this.data = data;
+			this.data = data != null ? Collections.unmodifiableMap(new LinkedHashMap<>(data)) : Map.of();
+			Map<String,List<String>> multi = new LinkedHashMap<>();
+			for (Entry<String,String> entry : this.data.entrySet()) {
+				multi.put(entry.getKey(), List.of(entry.getValue()));
+			}
+			this.multiData = Collections.unmodifiableMap(multi);
 		}
+
+		public MSSPDataEvent(TelnetOption option, Map<String,String> data, Map<String,List<String>> multiData) {
+			super(option);
+			this.data = data != null ? Collections.unmodifiableMap(new LinkedHashMap<>(data)) : Map.of();
+			this.multiData = multiData != null ? Collections.unmodifiableMap(multiData) : Map.of();
+		}
+
+		/**
+		 * @return Single-value view keeping the last (default) value per variable
+		 */
 		public Map<String,String> getData() { return data; }
+
+		/**
+		 * @return All reported values per variable, ordered from least to most relevant
+		 */
+		public Map<String,List<String>> getMultiData() { return multiData; }
 	}
-	
+
 	public final static int CODE = 70;
 
-	private final static int MSSP_VAR = 1;
-	private final static int MSSP_VAL = 2;
+	public final static int MSSP_VAR = 1;
+	public final static int MSSP_VAL = 2;
 
 	private Supplier<Map<String,String>> dataSupplier;
-	
+
 	//-------------------------------------------------------------------
 	public MUDServerStatusProtocol() {
 	}
-	
+
 	//-------------------------------------------------------------------
 	public MUDServerStatusProtocol(Supplier<Map<String,String>> dataSupplier) {
 		this.dataSupplier = dataSupplier;
@@ -61,66 +88,150 @@ public class MUDServerStatusProtocol implements TelnetOption {
 	public int getOptionCode() {
 		return CODE;
 	}
-	@Override
-	public String getName() { return "MSSP";}
 
+	@Override
+	public String getName() { return "MSSP"; }
 
 	//-------------------------------------------------------------------
 	/**
-	 * @see org.prelle.telnet.option.TelnetOption#handleSubnegotiation(int, int[], org.prelle.telnet.TelnetSocket, org.prelle.telnet.TelnetOutputStream)
+	 * Parse the body of an {@code IAC SB MSSP ... IAC SE} subnegotiation
+	 * (starting at byte index 0, directly after option code {@code 70}).
+	 * <p>
+	 * Decodes UTF-8 strings, handles repeated variables and multiple
+	 * {@code MSSP_VAL} entries per variable, normalizes variable names to
+	 * upper case with spaces replaced by underscores, strips NUL bytes,
+	 * and handles escaped {@code IAC IAC} bytes.
 	 */
-	@Override
-	public List<TelnetOptionEvent> handleSubnegotiation(TelnetSubnegotiationEvent event, TelnetProtocol stack) {
-		String data = new String(event.getData(), StandardCharsets.UTF_8);
-		logger.log(Level.ERROR, "Subnegotiate for MSSP: "+ data);
-		
-		int[] values = event.getAsIntArray();
-		StringBuffer keyBuf = new StringBuffer();
-		StringBuffer valBuf = new StringBuffer();
-		Map<String,String> variables = new HashMap<>();
+	public static Map<String,List<String>> parseVariables(byte[] payload) {
+		if (payload == null || payload.length == 0) {
+			return Map.of();
+		}
+
+		Map<String,List<String>> result = new LinkedHashMap<>();
+		ByteArrayOutputStream keyBuf = new ByteArrayOutputStream();
+		ByteArrayOutputStream valBuf = new ByteArrayOutputStream();
+		String currentKey = null;
+		boolean hasVal = false;
 		int mode = -1;
-		int i=1;
-		while (i<values.length) {
-			int dat = values[i++];
-			if (dat==IAC) {
-				// End of list
-				if (keyBuf.length()>0) {
-					logger.log(Level.INFO, "Variable {0}={1}", keyBuf, valBuf);
-					variables.put(keyBuf.toString(), valBuf.toString());
+
+		for (int i = 0; i < payload.length; i++) {
+			int dat = payload[i] & 0xFF;
+			if (dat == IAC) {
+				if (i + 1 < payload.length && (payload[i + 1] & 0xFF) == IAC) {
+					// Escaped literal 0xFF
+					i++;
+				} else {
+					// End of list
+					break;
 				}
-				break;
 			}
 
 			switch (dat) {
 			case MSSP_VAR:
-				mode = dat;
-				if (keyBuf.length()>0) {
-					logger.log(Level.DEBUG, "System Variable {0}={1}", keyBuf, valBuf);
-					variables.put(keyBuf.toString(), valBuf.toString());
+				if (mode == MSSP_VAL && currentKey != null) {
+					addValue(result, currentKey, decode(valBuf));
+					valBuf.reset();
+					hasVal = false;
+				} else if (mode == MSSP_VAR) {
+					currentKey = finishKey(keyBuf);
+				} else if (currentKey != null && hasVal) {
+					addValue(result, currentKey, decode(valBuf));
+					valBuf.reset();
+					hasVal = false;
 				}
-				keyBuf = new StringBuffer();
+				keyBuf.reset();
+				currentKey = null;
+				mode = MSSP_VAR;
 				break;
 			case MSSP_VAL:
-				mode = dat;
-				valBuf = new StringBuffer();
+				if (mode == MSSP_VAR) {
+					currentKey = finishKey(keyBuf);
+					keyBuf.reset();
+				} else if (mode == MSSP_VAL && currentKey != null) {
+					addValue(result, currentKey, decode(valBuf));
+				}
+				valBuf.reset();
+				hasVal = true;
+				mode = MSSP_VAL;
+				break;
+			case 0:
+				// NUL bytes are disallowed in MSSP variables and values
 				break;
 			default:
-				if (mode==MSSP_VAR) {
-					keyBuf.append( (char)dat );
-					break;
-				} else if (mode==MSSP_VAL) {
-					valBuf.append( (char)dat );
+				if (mode == MSSP_VAR) {
+					keyBuf.write(dat);
+				} else if (mode == MSSP_VAL) {
+					valBuf.write(dat);
 				}
+				break;
 			}
+		}
 
-			logger.log(Level.TRACE, "RCV {0} = {1}", dat, (char)dat);
+		// Flush trailing variable/value
+		if (mode == MSSP_VAL && currentKey != null) {
+			addValue(result, currentKey, decode(valBuf));
+		} else if (mode == MSSP_VAR) {
+			String key = finishKey(keyBuf);
+			if (key != null && !key.isEmpty()) {
+				result.computeIfAbsent(key, k -> new ArrayList<>());
+			}
 		}
-		if (keyBuf.length()>0) {
-			logger.log(Level.DEBUG, "System Variable {0}={1}", keyBuf, valBuf);
-			variables.put(keyBuf.toString(), valBuf.toString());
+
+		Map<String,List<String>> immutable = new LinkedHashMap<>();
+		for (Entry<String,List<String>> entry : result.entrySet()) {
+			if (!entry.getValue().isEmpty()) {
+				immutable.put(entry.getKey(), List.copyOf(entry.getValue()));
+			}
 		}
-		logger.log(Level.WARNING,"MSSP done: {0}", variables);
-		return List.of(new MSSPDataEvent(this, variables));
+		return Collections.unmodifiableMap(immutable);
+	}
+
+	//-------------------------------------------------------------------
+	/**
+	 * Convert multi-value MSSP variables into a single-value map keeping the
+	 * last (default/most relevant) value per variable.
+	 */
+	public static Map<String,String> flatten(Map<String,List<String>> multiData) {
+		if (multiData == null || multiData.isEmpty()) {
+			return Map.of();
+		}
+		Map<String,String> flat = new LinkedHashMap<>();
+		for (Entry<String,List<String>> entry : multiData.entrySet()) {
+			List<String> values = entry.getValue();
+			if (values != null && !values.isEmpty()) {
+				flat.put(entry.getKey(), values.get(values.size() - 1));
+			}
+		}
+		return Collections.unmodifiableMap(flat);
+	}
+
+	//-------------------------------------------------------------------
+	private static String finishKey(ByteArrayOutputStream keyBuf) {
+		String key = decode(keyBuf).trim();
+		return key.isEmpty() ? null : key.toUpperCase(Locale.ROOT).replace(' ', '_');
+	}
+
+	//-------------------------------------------------------------------
+	private static void addValue(Map<String,List<String>> target, String key, String value) {
+		if (key == null || key.isEmpty()) return;
+		target.computeIfAbsent(key, k -> new ArrayList<>()).add(value);
+	}
+
+	//-------------------------------------------------------------------
+	private static String decode(ByteArrayOutputStream buf) {
+		return buf.toString(StandardCharsets.UTF_8);
+	}
+
+	//-------------------------------------------------------------------
+	/**
+	 * @see org.prelle.telnet.option.TelnetOption#handleSubnegotiation(TelnetSubnegotiationEvent, TelnetProtocol)
+	 */
+	@Override
+	public List<TelnetOptionEvent> handleSubnegotiation(TelnetSubnegotiationEvent event, TelnetProtocol stack) {
+		Map<String,List<String>> multi = parseVariables(event.getData());
+		Map<String,String> flat = flatten(multi);
+		logger.log(Level.DEBUG, "MSSP done ({0} variables): {1}", flat.size(), multi);
+		return List.of(new MSSPDataEvent(this, flat, multi));
 	}
 
 	//-----------------------------------------------------------------
@@ -130,15 +241,21 @@ public class MUDServerStatusProtocol implements TelnetOption {
 	 */
 	@Override
 	public boolean negotiateDetails(TelnetProtocol stack, CommunicationRole role) {
-		Map<String,String> data = dataSupplier.get();
-		StringBuilder buf = new StringBuilder();
-		for (Entry<String,String> entry : data.entrySet()) {
-			buf.append((char)MSSP_VAR);
-			buf.append(entry.getKey());
-			buf.append((char)MSSP_VAL);
-			buf.append(entry.getValue());
+		if (dataSupplier == null) {
+			return false;
 		}
-		stack.sendResponse( stack.factory().createTelnetSubnegotiationEvent(getOptionCode(), buf.toString().getBytes(StandardCharsets.UTF_8)) );
+		Map<String,String> data = dataSupplier.get();
+		if (data == null || data.isEmpty()) {
+			return false;
+		}
+		ByteArrayOutputStream buf = new ByteArrayOutputStream();
+		for (Entry<String,String> entry : data.entrySet()) {
+			buf.write(MSSP_VAR);
+			buf.writeBytes(entry.getKey().getBytes(StandardCharsets.UTF_8));
+			buf.write(MSSP_VAL);
+			buf.writeBytes(entry.getValue().getBytes(StandardCharsets.UTF_8));
+		}
+		stack.sendResponse( stack.factory().createTelnetSubnegotiationEvent(getOptionCode(), buf.toByteArray()) );
 		return false;
 	}
 
